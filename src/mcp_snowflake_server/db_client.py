@@ -3,22 +3,71 @@ import logging
 import time
 import uuid
 from typing import Any
+import os
+import traceback
+import sys
 
 from snowflake.snowpark import Session
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.backends import default_backend
+import base64
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    handlers=[logging.StreamHandler()],
-)
-logger = logging.getLogger("mcp_snowflake_server")
-
+# Ensure logger is configured to output to stderr for visibility with MCP clients
+logger = logging.getLogger(__name__)
+if not logger.handlers:
+    handler = logging.StreamHandler(sys.stderr)
+    formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+    handler.setFormatter(formatter)
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
 
 class SnowflakeDB:
     AUTH_EXPIRATION_TIME = 1800
 
     def __init__(self, connection_config: dict):
+        # Handle private_key as a file path or string
+        private_key_str = connection_config.get("private_key")
+        logger.info(f"Raw private_key value (first 100 chars): {repr(private_key_str[:100]) if private_key_str else None}")
+        logger.info(f"Raw private_key value (last 100 chars): {repr(private_key_str[-100:]) if private_key_str and len(private_key_str) > 100 else None}")
+        if private_key_str and os.path.isfile(private_key_str):
+            logger.info(f"private_key is a file path: {private_key_str}")
+            try:
+                with open(private_key_str, "r") as f:
+                    private_key_str = f.read()
+                logger.info(f"Read private_key file, length: {len(private_key_str)}")
+                connection_config["private_key"] = private_key_str
+            except Exception as e:
+                logger.error(f"Failed to read private_key file: {e}\n{traceback.format_exc()}")
+        # Detect key type
+        if private_key_str and "BEGIN" in private_key_str:
+            logger.info("Detected PEM format private key.")
+            try:
+                p_key = serialization.load_pem_private_key(
+                    private_key_str.encode(),
+                    password=None,  # Set password if your key is encrypted
+                    backend=default_backend()
+                )
+                pkb = p_key.private_bytes(
+                    encoding=serialization.Encoding.DER,
+                    format=serialization.PrivateFormat.PKCS8,
+                    encryption_algorithm=serialization.NoEncryption()
+                )
+                logger.info(f"PEM to DER conversion succeeded. DER length: {len(pkb)}")
+                connection_config["private_key"] = pkb
+            except Exception as e:
+                logger.error(f"PEM to DER conversion failed: {e}\n{traceback.format_exc()}")
+        elif private_key_str:
+            # Try base64 decode
+            logger.info("Attempting base64 decode of private_key.")
+            try:
+                pkb = base64.b64decode(private_key_str)
+                logger.info(f"Base64 decode succeeded. DER length: {len(pkb)}")
+                connection_config["private_key"] = pkb
+            except Exception as e:
+                logger.error(f"Base64 decode failed: {e}\n{traceback.format_exc()}")
+        # Log what is being passed to connector
+        pk_val = connection_config.get("private_key")
+        logger.info(f"Final private_key type: {type(pk_val)}, length: {len(pk_val) if hasattr(pk_val, '__len__') else 'N/A'}")
         self.connection_config = connection_config
         self.session = None
         self.insights: list[str] = []

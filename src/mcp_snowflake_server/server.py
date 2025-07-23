@@ -61,38 +61,8 @@ class Tool(BaseModel):
 
 
 # Tool handlers
-async def handle_list_databases(arguments, db, *_, exclusion_config=None):
-    query = "SELECT DATABASE_NAME FROM INFORMATION_SCHEMA.DATABASES"
-    data, data_id = await db.execute_query(query)
-
-    # Filter out excluded databases
-    if exclusion_config and "databases" in exclusion_config and exclusion_config["databases"]:
-        filtered_data = []
-        for item in data:
-            db_name = item.get("DATABASE_NAME", "")
-            exclude = False
-            for pattern in exclusion_config["databases"]:
-                if pattern.lower() in db_name.lower():
-                    exclude = True
-                    break
-            if not exclude:
-                filtered_data.append(item)
-        data = filtered_data
-
-    output = {
-        "type": "data",
-        "data_id": data_id,
-        "data": data,
-    }
-    yaml_output = data_to_yaml(output)
-    json_output = json.dumps(output)
-    return [
-        types.TextContent(type="text", text=yaml_output),
-        types.EmbeddedResource(
-            type="resource",
-            resource=types.TextResourceContents(uri=f"data://{data_id}", text=json_output, mimeType="application/json"),
-        ),
-    ]
+async def handle_list_databases(db: SnowflakeDB, **kwargs):
+    return db.execute_query("SHOW DATABASES")
 
 
 async def handle_list_schemas(arguments, db, *_, exclusion_config=None):
@@ -409,7 +379,7 @@ async def main(
         ),
         Tool(
             name="describe_table",
-            description="Get the schema information for a specific table",
+            description="Get the schema information for a specific table. If no default database or schema is set, you must use fully qualified table names (database.schema.table) in your SQL queries.",
             input_schema={
                 "type": "object",
                 "properties": {
@@ -424,7 +394,7 @@ async def main(
         ),
         Tool(
             name="read_query",
-            description="Execute a SELECT query.",
+            description="Execute a SELECT query. If no default database or schema is set, you must use fully qualified table names (database.schema.table) in your SQL queries.",
             input_schema={
                 "type": "object",
                 "properties": {"query": {"type": "string", "description": "SELECT SQL query to execute"}},
@@ -450,7 +420,7 @@ async def main(
         ),
         Tool(
             name="write_query",
-            description="Execute an INSERT, UPDATE, or DELETE query on the Snowflake database",
+            description="Execute an INSERT, UPDATE, or DELETE query on the Snowflake database. If no default database or schema is set, you must use fully qualified table names (database.schema.table) in your SQL queries.",
             input_schema={
                 "type": "object",
                 "properties": {"query": {"type": "string", "description": "SQL query to execute"}},
@@ -461,7 +431,7 @@ async def main(
         ),
         Tool(
             name="create_table",
-            description="Create a new table in the Snowflake database",
+            description="Create a new table in the Snowflake database. If no default database or schema is set, you must use fully qualified table names (database.schema.table) in your SQL queries.",
             input_schema={
                 "type": "object",
                 "properties": {"query": {"type": "string", "description": "CREATE TABLE SQL statement"}},

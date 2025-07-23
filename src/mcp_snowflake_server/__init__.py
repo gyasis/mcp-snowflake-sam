@@ -1,6 +1,8 @@
 import argparse
 import asyncio
 import os
+import sys
+import logging
 
 import dotenv
 import snowflake.connector
@@ -74,24 +76,55 @@ def main():
 
     dotenv.load_dotenv()
 
+    # Add logging to verify environment variables are loaded
+    logger = logging.getLogger(__name__)
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+        handler.setFormatter(formatter)
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+    
+    logger.info(f"SNOWFLAKE_USER: {os.getenv('SNOWFLAKE_USER')}")
+    logger.info(f"SNOWFLAKE_ACCOUNT: {os.getenv('SNOWFLAKE_ACCOUNT')}")
+    logger.info(f"SNOWFLAKE_WAREHOUSE: {os.getenv('SNOWFLAKE_WAREHOUSE')}")
+    logger.info(f"SNOWFLAKE_ROLE: {os.getenv('SNOWFLAKE_ROLE')}")
+    pk_val = os.getenv('SNOWFLAKE_PRIVATE_KEY')
+    logger.info(f"SNOWFLAKE_PRIVATE_KEY (first 100 chars): {repr(pk_val[:100]) if pk_val else None}")
+    logger.info(f"SNOWFLAKE_PRIVATE_KEY (last 100 chars): {repr(pk_val[-100:]) if pk_val and len(pk_val) > 100 else None}")
+
     default_connection_args = snowflake.connector.connection.DEFAULT_CONFIGURATION
 
-    connection_args_from_env = {
-        k: os.getenv("SNOWFLAKE_" + k.upper())
-        for k in default_connection_args
-        if os.getenv("SNOWFLAKE_" + k.upper()) is not None
-    }
+    connection_args_from_env = {}
+
+    # Explicitly add SNOWFLAKE_PRIVATE_KEY if it exists
+    private_key_env = (os.getenv("SNOWFLAKE_PRIVATE_KEY") or
+                       os.getenv("SNOWFLAKEPRIVATEKEY") or
+                       os.getenv("SNOWFLAKEKEY"))
+    if private_key_env is not None:
+        connection_args_from_env["private_key"] = private_key_env
 
     server_args, connection_args = parse_args()
 
     connection_args = {**connection_args_from_env, **connection_args}
 
-    assert (
-        "database" in connection_args
-    ), 'You must provide the account identifier as "--database" argument or "SNOWFLAKE_DATABASE" environment variable.'
-    assert (
-        "schema" in connection_args
-    ), 'You must provide the username as "--schema" argument or "SNOWFLAKE_SCHEMA" environment variable.'
+    # Adapt to both SNOWFLAKE_<KEY> and SNOWFLAKE<KEY> naming conventions for other args
+    for k in default_connection_args:
+        env_var_name_underscore = "SNOWFLAKE_" + k.upper()
+        env_var_name_no_underscore = "SNOWFLAKE" + k.upper()
+        
+        if os.getenv(env_var_name_underscore) is not None:
+            connection_args_from_env[k] = os.getenv(env_var_name_underscore)
+        elif os.getenv(env_var_name_no_underscore) is not None:
+            connection_args_from_env[k] = os.getenv(env_var_name_no_underscore)
+
+    # Merge environment variables with command-line arguments
+    connection_args = {**connection_args_from_env, **connection_args}
+
+    if "database" not in connection_args:
+        print("[WARNING] No 'database' provided. You must use fully qualified table names (database.schema.table) in your SQL queries.")
+    if "schema" not in connection_args:
+        print("[WARNING] No 'schema' provided. You must use fully qualified table names (database.schema.table) in your SQL queries.")
 
     asyncio.run(
         server.main(
