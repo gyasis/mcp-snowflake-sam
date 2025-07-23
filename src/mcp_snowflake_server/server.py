@@ -191,6 +191,115 @@ async def handle_describe_table(arguments, db, *_):
     ]
 
 
+@handle_tool_errors
+async def handle_list_views(arguments, db, write_detector, allow_write, server, exclusion_config=None):
+    if not arguments or "database" not in arguments or "schema" not in arguments:
+        raise ValueError("Missing required 'database' and 'schema' parameters")
+
+    database = arguments["database"]
+    schema = arguments["schema"]
+
+    # Validate inputs to prevent SQL injection
+    if not database.replace('_', '').replace('-', '').isalnum():
+        raise ValueError("Invalid database name")
+    if not schema.replace('_', '').replace('-', '').isalnum():
+        raise ValueError("Invalid schema name")
+
+    query = f"""
+        SELECT table_catalog, table_schema, table_name, comment, view_definition
+        FROM {database.upper()}.information_schema.views 
+        WHERE table_schema = '{schema.upper()}'
+    """
+    data, data_id = await db.execute_query(query)
+
+    # Filter out excluded views using table exclusion patterns
+    if exclusion_config and "tables" in exclusion_config and exclusion_config["tables"]:
+        filtered_data = []
+        for item in data:
+            view_name = item.get("TABLE_NAME", "")
+            exclude = False
+            for pattern in exclusion_config["tables"]:
+                if pattern.lower() in view_name.lower():
+                    exclude = True
+                    break
+            if not exclude:
+                filtered_data.append(item)
+        data = filtered_data
+
+    output = {
+        "type": "data",
+        "data_id": data_id,
+        "database": database,
+        "schema": schema,
+        "data": data,
+    }
+    yaml_output = data_to_yaml(output)
+    json_output = json.dumps(output)
+    return [
+        types.TextContent(type="text", text=yaml_output),
+        types.EmbeddedResource(
+            type="resource",
+            resource=types.TextResourceContents(uri=f"data://{data_id}", text=json_output, mimeType="application/json"),
+        ),
+    ]
+
+
+@handle_tool_errors
+async def handle_describe_view(arguments, db, write_detector, allow_write, server):
+    if not arguments or "view_name" not in arguments:
+        raise ValueError("Missing view_name argument")
+
+    view_spec = arguments["view_name"]
+    split_identifier = view_spec.split(".")
+
+    # Parse the fully qualified view name
+    if len(split_identifier) < 3:
+        raise ValueError("View name must be fully qualified as 'database.schema.view'")
+
+    database_name = split_identifier[0].upper()
+    schema_name = split_identifier[1].upper()
+    view_name = split_identifier[2].upper()
+
+    # Validate inputs to prevent SQL injection
+    if not database_name.replace('_', '').replace('-', '').isalnum():
+        raise ValueError("Invalid database name")
+    if not schema_name.replace('_', '').replace('-', '').isalnum():
+        raise ValueError("Invalid schema name")
+    if not view_name.replace('_', '').replace('-', '').isalnum():
+        raise ValueError("Invalid view name")
+
+    query = f"""
+        SELECT table_catalog, table_schema, table_name, comment, view_definition
+        FROM {database_name}.information_schema.views 
+        WHERE table_schema = '{schema_name}' AND table_name = '{view_name}'
+    """
+    data, data_id = await db.execute_query(query)
+
+    if not data:
+        raise ValueError(f"View '{view_spec}' not found")
+    
+    if len(data) > 1:
+        raise ValueError(f"Multiple views found for '{view_spec}'")
+
+    output = {
+        "type": "data",
+        "data_id": data_id,
+        "database": database_name,
+        "schema": schema_name,
+        "view": view_name,
+        "data": data,
+    }
+    yaml_output = data_to_yaml(output)
+    json_output = json.dumps(output)
+    return [
+        types.TextContent(type="text", text=yaml_output),
+        types.EmbeddedResource(
+            type="resource",
+            resource=types.TextResourceContents(uri=f"data://{data_id}", text=json_output, mimeType="application/json"),
+        ),
+    ]
+
+
 async def handle_read_query(arguments, db, write_detector, *_):
     if not arguments or "query" not in arguments:
         raise ValueError("Missing query argument")
@@ -393,6 +502,34 @@ async def main(
             handler=handle_describe_table,
         ),
         Tool(
+            name="list_views",
+            description="List all views in a specific database and schema",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "database": {"type": "string", "description": "Database name"},
+                    "schema": {"type": "string", "description": "Schema name"},
+                },
+                "required": ["database", "schema"],
+            },
+            handler=handle_list_views,
+        ),
+        Tool(
+            name="describe_view",
+            description="Get detailed information about a specific view including its definition. If no default database or schema is set, you must use fully qualified view names (database.schema.view).",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "view_name": {
+                        "type": "string",
+                        "description": "Fully qualified view name in the format 'database.schema.view'",
+                    },
+                },
+                "required": ["view_name"],
+            },
+            handler=handle_describe_view,
+        ),
+        Tool(
             name="read_query",
             description="Execute a SELECT query. If no default database or schema is set, you must use fully qualified table names (database.schema.table) in your SQL queries.",
             input_schema={
@@ -508,7 +645,7 @@ async def main(
             raise ValueError(f"Unknown tool: {name}")
 
         # Pass exclusion_config to the handler if it's a listing function
-        if name in ["list_databases", "list_schemas", "list_tables"]:
+        if name in ["list_databases", "list_schemas", "list_tables", "list_views"]:
             return await handler(
                 arguments,
                 db,
