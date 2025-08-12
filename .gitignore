@@ -6,3 +6,29 @@ uv.lock
 src/mcp_snowflake_server/__pycache__
 **/.DS_Store
 # dist
+
+# Security exclusions - NEVER TRACK THESE - Contains sensitive information
+.specstory/
+.cursor/
+CLAUDE.md
+*.claude
+*.cursor
+claude.md
+cursor.md
+
+# Additional security exclusions
+DEBUGGING_MCP_SERVERS.md
+.cursorindexingignore
+prd/
+*.key
+*.pem
+*.p8
+*credentials*
+*secret*
+*password*
+*token*
+*.env*
+.envrc
+
+# Test files with potentially sensitive data
+test_*.py

@@ -268,8 +268,9 @@ async def handle_describe_view(arguments, db, write_detector, allow_write, serve
     if not view_name.replace('_', '').replace('-', '').isalnum():
         raise ValueError("Invalid view name")
 
+    # First check if the view exists
     query = f"""
-        SELECT table_catalog, table_schema, table_name, comment, view_definition
+        SELECT table_catalog, table_schema, table_name, comment
         FROM {database_name}.information_schema.views 
         WHERE table_schema = '{schema_name}' AND table_name = '{view_name}'
     """
@@ -280,6 +281,21 @@ async def handle_describe_view(arguments, db, write_detector, allow_write, serve
     
     if len(data) > 1:
         raise ValueError(f"Multiple views found for '{view_spec}'")
+    
+    # Get the view definition using GET_DDL
+    try:
+        ddl_query = f"SELECT GET_DDL('VIEW', '{database_name}.{schema_name}.{view_name}') as VIEW_DEFINITION"
+        ddl_result, _ = await db.execute_query(ddl_query)
+        
+        # Add the view definition to the result
+        if ddl_result and len(ddl_result) > 0:
+            data[0]['VIEW_DEFINITION'] = ddl_result[0]['VIEW_DEFINITION']
+        else:
+            data[0]['VIEW_DEFINITION'] = None
+    except Exception as e:
+        # If GET_DDL fails (e.g., due to permissions), add error message
+        logger.warning(f"Failed to get view definition using GET_DDL: {e}")
+        data[0]['VIEW_DEFINITION'] = f"Error retrieving view definition: {str(e)}"
 
     output = {
         "type": "data",
